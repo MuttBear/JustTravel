@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.justtravel.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.justtravel.app'
+        minSdk 26
+        targetSdk 33          // the AYN Thor runs Android 13
+        versionCode 1
+        versionName '0.1'
+    }
+    signingConfigs {
+        // Fixed key kept in the repo so every build installs over the last one (keeps your save)
+        release {
+            storeFile file('justtravel.keystore')
+            storePassword 'justtravel'
+            keyAlias 'justtravel'
+            keyPassword 'justtravel'
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; signingConfig signingConfigs.release }
+        debug { signingConfig signingConfigs.release }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
+
+dependencies {
+    // Serves the bundled web app from https://appassets.androidplatform.net so ES modules,
+    // MapLibre's web worker and CORS all behave like a normal website.
+    implementation 'androidx.webkit:webkit:1.12.1'
+}

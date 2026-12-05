@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Globe with a flight arc and a little plane, inside the 66dp safe zone of a 108dp adaptive icon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#2F7BFF" android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+    <path android:fillColor="#3DDC97" android:pathData="M42,40c5,-3 10,-2 12,2s-1,7 -5,8s-4,6 -1,9s1,8 -4,8c-3,-4 -7,-9 -7,-15c0,-5 2,-9 5,-12z M62,46c4,0 9,3 10,8c1,5 -3,10 -7,11c-3,0 -2,-5 -5,-7s-4,-5 -2,-9c1,-2 2,-3 4,-3z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.4" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M32,64C44,44 64,38 80,44" />
+    <path android:fillColor="#FF5A36" android:pathData="M84,40l-9,1l-3,-4l-2,0l1,4l-5,1l-2,-2l-1.5,0l1,3l-1,3l1.5,0l2,-2l5,1l-1,4l2,0l3,-4l9,1c1.5,0 1.5,-6 0,-6z" />
+</vector>
