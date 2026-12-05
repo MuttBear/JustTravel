@@ -25,8 +25,8 @@ Tap anywhere on the top-screen map to pick that spot as a destination. If the bo
 | --- | --- |
 | D-pad | Move around the phone UI (left/right change a setting) |
 | A / B | Select / back (swap them in Settings for Nintendo-style) |
-| Y | Change time speed (1× … 1800×) |
-| X | Camera: follow me again |
+| Y / X | Speed time up / slow it down (1× … 1800×) |
+| Stick click (L3 / R3) | Camera: follow me again |
 | L1 / R1 (and L2 / R2) | Zoom the map out / in |
 | Left stick | Pan the map · Right stick: zoom (up/down) and rotate (left/right) |
 | Start | Phone home screen |
@@ -93,4 +93,4 @@ python3 tools/build_data.py /tmp/ard/airline_routes.json path/to/marnet_densifie
 Serve `app/src/main/assets/web/` (for example with `python3 -m http.server`) and open two tabs,
 `index.html?role=top` and `index.html?role=bottom` (they talk over a BroadcastChannel), or one
 `index.html?role=single`. Arrow keys, Enter and Esc stand in for the D-pad, A and B; `[` and `]` zoom;
-F2 = Y, F3 = X, Tab = Select.
+F2 = Y, F3 = X, F4 = follow, Tab = Select.

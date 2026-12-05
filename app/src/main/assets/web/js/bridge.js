@@ -58,6 +58,19 @@ export function load() {
 export function save(json) {
   try { if (A) A.save(json); else localStorage.setItem('justtravel.save', json); } catch (e) {}
 }
+// ---- save slots ("1", "2", "3", "settings") ----
+export function loadSlot(name) {
+  try { return A ? (A.loadSlot(name) || '') : localStorage.getItem('justtravel.slot.' + name) || ''; } catch (e) { return ''; }
+}
+export function saveSlot(name, json) {
+  try { if (A) A.saveSlot(name, json); else localStorage.setItem('justtravel.slot.' + name, json); } catch (e) {}
+}
+export function deleteSlot(name) {
+  try { if (A) A.deleteSlot(name); else localStorage.removeItem('justtravel.slot.' + name); } catch (e) {}
+}
+/** Which slot to jump straight back into if the page reloads (screen swap). Kept on the Java side. */
+export function setResume(slot) { try { A ? A.setResume(slot || '') : sessionStorage.setItem('jt.resume', slot || ''); } catch (e) {} }
+export function getResume() { try { return A ? A.getResume() : sessionStorage.getItem('jt.resume') || ''; } catch (e) { return ''; } }
 export function shouldIntro() { try { return A ? A.shouldIntro(role) : !sessionStorage.getItem('intro-' + role) && (sessionStorage.setItem('intro-' + role, 1), true); } catch (e) { return false; } }
 export function dualState() { try { return A ? A.dualState() : 'none'; } catch (e) { return 'none'; } }
 export function setDual(on) { try { A && A.setDual(on); } catch (e) {} }

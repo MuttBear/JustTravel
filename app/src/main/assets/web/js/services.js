@@ -154,6 +154,79 @@ function parsePlan(j) {
   return its;
 }
 
+// ---- stations & departure boards ----
+const verFor = {};
+/** GET a MOTIS endpoint, trying newer API versions first (remembered per endpoint). */
+async function motis(path, params) {
+  const versions = verFor[path] ? [verFor[path]] : VERSIONS;
+  let last = null;
+  for (const v of versions) {
+    try {
+      const j = await getJSON(`https://api.transitous.org/api/${v}/${path}?${new URLSearchParams(params)}`);
+      verFor[path] = v;
+      return j;
+    } catch (e) { last = e; if (e.status === 404) continue; throw e; }
+  }
+  throw last || new Error('Timetable service unavailable');
+}
+
+/** Public-transport stops around a point (real GTFS stops). */
+export function nearbyStops(lon, lat, km = 1.2) {
+  const dLat = km / 111, dLon = km / (111 * Math.cos(lat * Math.PI / 180));
+  const key = `s:${lon.toFixed(3)},${lat.toFixed(3)},${km}`;
+  return cached(key, 3600e3, async () => {
+    const params = { min: `${(lat - dLat).toFixed(5)},${(lon - dLon).toFixed(5)}`, max: `${(lat + dLat).toFixed(5)},${(lon + dLon).toFixed(5)}` };
+    let j;
+    try { j = await motis('map/stops', { ...params, grouped: 'true' }); }
+    catch (e) { if (e.status === 400) j = await motis('map/stops', params); else throw e; }
+    const list = (Array.isArray(j) ? j : j.stops || []).filter(s => s.stopId && s.name);
+    // merge platforms of the same station (same name, close together)
+    const out = [];
+    for (const s of list) {
+      const d = dist([lon, lat], [s.lon, s.lat]);
+      const twin = out.find(o => o.name === s.name && dist([o.lon, o.lat], [s.lon, s.lat]) < 0.25);
+      if (twin) { twin.ids.push(s.stopId); if (s.modes) twin.modes = [...new Set([...(twin.modes || []), ...s.modes])]; continue; }
+      out.push({ name: s.name, stopId: s.parentId || s.stopId, ids: [s.stopId], lon: s.lon, lat: s.lat, d, modes: s.modes || null, importance: s.importance || 0 });
+    }
+    return out.sort((a, b) => (a.d - b.d) - (b.importance - a.importance) * 0.5);
+  });
+}
+
+/** Live departure board for a stop. Each departure carries the stops that follow. */
+export async function departures(stopId, time, n = 24) {
+  const params = { stopId, time: new Date(time).toISOString(), n: String(n), fetchStops: 'true', arriveBy: 'false' };
+  const j = await motis('stoptimes', params);
+  return (j.stopTimes || []).filter(st => !st.cancelled && !st.tripCancelled && st.place && (st.place.departure || st.place.scheduledDeparture)).map(st => ({
+    tripId: st.tripId, mode: st.mode, line: st.displayName || st.routeShortName || st.tripShortName || '',
+    headsign: st.headsign || (st.tripTo && st.tripTo.name) || '', agency: st.agencyName || '',
+    color: st.routeColor ? '#' + st.routeColor.replace('#', '') : '', realTime: !!st.realTime,
+    from: { name: st.place.name, lon: st.place.lon, lat: st.place.lat, track: st.place.track || st.place.scheduledTrack || '' },
+    dep: Date.parse(st.place.departure || st.place.scheduledDeparture),
+    next: (st.nextStops || []).filter(s => s.arrival || s.scheduledArrival).map(s => ({ name: s.name, lon: s.lon, lat: s.lat, arr: Date.parse(s.arrival || s.scheduledArrival), track: s.track || s.scheduledTrack || '' })),
+  })).sort((a, b) => a.dep - b.dep);
+}
+
+/** Geometry of a trip (for drawing the ride along the real line). */
+export function tripShape(tripId) {
+  return cached('trip:' + tripId, 3600e3, async () => {
+    const j = await motis('trip', { tripId });
+    const coords = [];
+    for (const l of j.legs || []) {
+      const g = l.legGeometry;
+      if (g && g.points) coords.push(...decodePolyline(g.points, g.precision || 7));
+    }
+    return coords;
+  });
+}
+/** Cut a line between the points nearest to a and b. */
+export function clipLine(coords, a, b) {
+  if (!coords || coords.length < 2) return [a, b];
+  const near = (p, from) => { let bi = from, bd = 1e9; for (let i = from; i < coords.length; i++) { const d = (coords[i][0] - p[0]) ** 2 + (coords[i][1] - p[1]) ** 2; if (d < bd) { bd = d; bi = i; } } return bi; };
+  const i = near(a, 0), k = near(b, i);
+  if (k <= i) return [a, b];
+  return [a, ...coords.slice(i, k + 1), b];
+}
+
 /** Ticket price estimate (USD) for one transit leg. */
 export function legFare(l) {
   const km = l.km || 0;

@@ -8,12 +8,24 @@ import * as svc from './services.js';
 export const DEFAULT_SETTINGS = {
   mapStyle: 'liberty', globe: true, sky: true, pitch: 0, follow: 'follow', autoZoom: true,
   routeColor: '#ff5a36', dotColor: '#2f7bff', dotSize: 1, accent: '#ff5a36', uiTheme: 'dark', uiScale: 1,
-  showAirports: true, showSeaLanes: false, terrainShade: false, mapLabels: true,
+  showAirports: true, showSeaLanes: false, stations: true, terrainShade: false, mapLabels: true,
   units: 'km', h24: true, swapAB: false, notifications: true, keepAwake: true, money: 'sandbox',
 };
 
 const SPEEDS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 1800];
 export { SPEEDS };
+
+export const SLOTS = ['1', '2', '3'];
+let slot = null;
+export const currentSlot = () => slot;
+const freshState = () => ({
+  v: 1, started: false,
+  clock: { sim: Date.now(), real: Date.now(), scale: 1, paused: false },
+  player: { lon: -73.9857, lat: 40.7484, name: 'Midtown Manhattan', city: 'New York', country: 'United States', cc: 'US' },
+  journey: null, tickets: [], wallet: { balance: 3000, spent: 0 }, journal: [],
+  stats: { km: {}, trips: 0, countries: [], cities: [], flights: 0, airports: [] },
+  history: [], playMs: 0, savedAt: 0,
+});
 
 export const state = {
   v: 1,
@@ -63,45 +75,89 @@ export function livePos() {
   return pos;
 }
 
-// ---------- saving ----------
+// ---------- saving (3 slots + one shared settings file) ----------
 let saveTimer = 0;
+const serialize = () => { const { settings, ...rest } = state; return JSON.stringify(rest, (k, v) => (k === '_cum' ? undefined : v)); };
 export function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    rebase();
-    const s = JSON.stringify(state, (k, v) => (k === '_cum' ? undefined : v));
-    bridge.save(s);
-  }, 400);
+  saveTimer = setTimeout(saveNow, 400);
 }
 /** Save immediately (the Android shell calls this before going to the background or swapping screens). */
 export function saveNow() {
   clearTimeout(saveTimer);
-  if (!state.started) return;
+  if (!slot || !state.started) return;
   rebase();
-  bridge.save(JSON.stringify(state, (k, v) => (k === '_cum' ? undefined : v)));
+  state.savedAt = Date.now();
+  bridge.saveSlot(slot, serialize());
 }
-export function load() {
-  const raw = bridge.load();
-  if (!raw) return false;
+export function saveSettings() { bridge.saveSlot('settings', JSON.stringify(state.settings)); }
+export function loadSettings() {
+  try { const s = JSON.parse(bridge.loadSlot('settings') || '{}'); state.settings = { ...DEFAULT_SETTINGS, ...s }; }
+  catch (e) { state.settings = { ...DEFAULT_SETTINGS }; }
+  applySettingsRefs();
+}
+/** One-time move of the old single save into slot 1. */
+export function migrate() {
+  const old = bridge.load();
+  if (!old) return;
+  try {
+    const s = JSON.parse(old);
+    if (s.settings && !bridge.loadSlot('settings')) bridge.saveSlot('settings', JSON.stringify(s.settings));
+    if (!bridge.loadSlot('1')) { delete s.settings; s.savedAt = Date.now(); bridge.saveSlot('1', JSON.stringify(s)); }
+  } catch (e) {}
+  bridge.save('');
+}
+/** Summary of a slot for the title screen (null if empty). */
+export function slotInfo(name) {
+  const raw = bridge.loadSlot(name);
+  if (!raw) return null;
   try {
     const s = JSON.parse(raw);
-    Object.assign(state, s);
-    state.settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) };
-    state.stats = { km: {}, trips: 0, countries: [], cities: [], flights: 0, airports: [], ...(s.stats || {}) };
-    // The world keeps turning while you're away, at the speed you left it at (capped to 1x for long absences)
-    const c = state.clock;
-    const away = Date.now() - c.real;
-    if (away > 6 * 3600e3 && c.scale > 1) { c.sim = c.sim + 6 * 3600e3 * c.scale + (away - 6 * 3600e3); c.real = Date.now(); }
-    if (state.journey) prepLegs(state.journey.legs);
-    return true;
-  } catch (e) { console.error(e); return false; }
+    if (!s.started) return null;
+    const km = Object.values((s.stats && s.stats.km) || {}).reduce((a, b) => a + b, 0);
+    return { slot: name, place: s.player.name, city: s.player.city, country: s.player.country, cc: s.player.cc, countries: (s.stats.countries || []).length, km, trips: s.stats.trips || 0, playMs: s.playMs || 0, savedAt: s.savedAt || 0, travelling: !!s.journey, journeyTitle: s.journey && s.journey.title, sim: s.clock && s.clock.sim };
+  } catch (e) { return null; }
 }
+export function latestSlot() {
+  return SLOTS.map(slotInfo).filter(Boolean).sort((a, b) => b.savedAt - a.savedAt)[0] || null;
+}
+function resetTo(s) {
+  const settings = state.settings;
+  for (const k of Object.keys(state)) delete state[k];
+  Object.assign(state, freshState(), s || {});
+  state.settings = settings;
+  state.stats = { km: {}, trips: 0, countries: [], cities: [], flights: 0, airports: [], ...(state.stats || {}) };
+}
+export function loadGame(name) {
+  const raw = bridge.loadSlot(name);
+  let s = null;
+  try { s = raw ? JSON.parse(raw) : null; } catch (e) { s = null; }
+  resetTo(s); delete state.settings_; slot = name;
+  // The world kept turning while you were away, at the speed you left it at (only real time after 6 h)
+  const c = state.clock, away = Date.now() - c.real;
+  if (away > 6 * 3600e3 && c.scale > 1) { c.sim = c.sim + 6 * 3600e3 * c.scale + (away - 6 * 3600e3); c.real = Date.now(); }
+  if (state.journey) prepLegs(state.journey.legs);
+  lastPlay = Date.now();
+  sendAll(); emit('all');
+  return state.started;
+}
+export function newGame(name) {
+  resetTo(null); slot = name; lastPlay = Date.now();
+  bridge.deleteSlot(name);
+  sendAll(); emit('all');
+}
+export function deleteGame(name) { bridge.deleteSlot(name); }
+export function quitToTitle() {
+  saveNow();
+  slot = null;
+  bridge.clearNotify(); bridge.keepAwake(false);
+  toMap({ t: 'journey', legs: null });
+  clearPreview();
+}
+export function load() { return false; }
 export function resetGame() {
-  bridge.save('');
-  state.started = false; state.journey = null; state.tickets = []; state.journal = []; state.history = [];
-  state.wallet = { balance: 3000, spent: 0 };
-  state.stats = { km: {}, trips: 0, countries: [], cities: [], flights: 0, airports: [] };
-  state.clock = { sim: Date.now(), real: Date.now(), scale: 1, paused: false };
+  if (slot) bridge.deleteSlot(slot);
+  resetTo(null);
   sendAll(); emit('all');
 }
 
@@ -110,7 +166,7 @@ export function setSetting(k, v) {
   applySettingsRefs();
   bridge.post({ t: 'settings', s: state.settings });
   if (localMap) localMap({ t: 'settings', s: state.settings });
-  emit('settings'); save();
+  emit('settings'); saveSettings();
 }
 export function applySettingsRefs() {
   settingsRef.h24 = state.settings.h24;
@@ -129,6 +185,7 @@ export function sendJourney() { toMap({ t: 'journey', legs: state.journey ? slim
 export function sendPlayer() { toMap({ t: 'player', p: here(), name: state.player.name }); }
 export function sendAll() {
   toMap({ t: 'settings', s: state.settings });
+  toMap({ t: 'title', on: !slot });
   sendClock(); sendPlayer(); sendJourney();
 }
 export function preview(features, fit = true) { toMap({ t: 'preview', features, fit }); }
@@ -440,7 +497,12 @@ export async function requestRide({ dest, route, type, app, price }) {
 
 // ---------- the loop ----------
 let lastStatusAt = 0, lastNotifyAt = 0;
+let lastPlay = Date.now();
 export function tick(force) {
+  if (!slot) return;
+  const nowReal = Date.now();
+  if (state.started) state.playMs = (state.playMs || 0) + Math.min(5000, nowReal - lastPlay);
+  lastPlay = nowReal;
   const t = now();
   const j = state.journey;
   if (j) {
@@ -464,5 +526,5 @@ let loopTimer = 0;
 export function startLoop() {
   clearInterval(loopTimer);
   loopTimer = setInterval(() => tick(false), 250);
-  setInterval(() => { if (state.started) save(); }, 10000);
+  setInterval(() => { if (slot && state.started) save(); }, 10000);
 }

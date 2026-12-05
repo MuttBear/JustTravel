@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
 
     /** Things that should happen once per app launch survive WebView reloads here. */
     static final Set<String> INTRO_DONE = new HashSet<>();
+    /** The save slot in play, so a WebView reload (screen swap) drops you straight back in. */
+    static String resumeSlot = "";
 
     WebView web, bottomWeb;
     BottomScreen bottom;
@@ -248,6 +250,8 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        WebView br = brain();
+        if (br != null) br.evaluateJavascript("window.__resume&&window.__resume()", null);
         if (bottom != null && !bottom.isShowing()) {
             try { bottom.show(); if (bottomWeb != null) hideSystemUi(bottomWeb); }
             catch (Exception e) { configure(true); }
@@ -258,7 +262,7 @@ public class MainActivity extends Activity {
     protected void onStop() {
         started = false;
         WebView b = brain();
-        if (b != null) b.evaluateJavascript("window.__flush&&window.__flush()", null);
+        if (b != null) b.evaluateJavascript("window.__flush&&window.__flush();window.__pause&&window.__pause()", null);
         if (bottom != null && bottom.isShowing()) { try { bottom.hide(); } catch (Exception ignored) {} }
         super.onStop();
     }
@@ -311,6 +315,8 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_BUTTON_START:
             case KeyEvent.KEYCODE_MENU: k = "start"; break;
             case KeyEvent.KEYCODE_BUTTON_SELECT: k = "select"; break;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL:
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: k = "follow"; break;
         }
         if (k == null) return false;
         if (e.getKeyCode() >= KeyEvent.KEYCODE_DPAD_UP && e.getKeyCode() <= KeyEvent.KEYCODE_DPAD_RIGHT) sawDpadKeys = true;
@@ -460,6 +466,40 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {}
             }
         }
+
+        // Save slots: files save-<name>.json ("1", "2", "3", "settings")
+        File slotFile(String name) { return new File(getFilesDir(), "save-" + name.replaceAll("[^A-Za-z0-9_-]", "") + ".json"); }
+
+        @JavascriptInterface
+        public String loadSlot(String name) {
+            File f = slotFile(name);
+            if (!f.exists()) return "";
+            try (FileInputStream in = new FileInputStream(f)) {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                copy(in, bo);
+                return bo.toString("UTF-8");
+            } catch (Exception e) { return ""; }
+        }
+
+        @JavascriptInterface
+        public void saveSlot(String name, String json) {
+            synchronized (MainActivity.this) {
+                try {
+                    File f = slotFile(name), tmp = new File(f.getPath() + ".tmp");
+                    try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(json.getBytes(StandardCharsets.UTF_8)); }
+                    if (!tmp.renameTo(f)) tmp.delete();
+                } catch (Exception ignored) {}
+            }
+        }
+
+        @JavascriptInterface
+        public void deleteSlot(String name) { synchronized (MainActivity.this) { slotFile(name).delete(); } }
+
+        @JavascriptInterface
+        public void setResume(String slot) { resumeSlot = slot == null ? "" : slot; }
+
+        @JavascriptInterface
+        public String getResume() { return resumeSlot; }
 
         /** True the first time each screen asks during this app run, so the intro plays once per launch. */
         @JavascriptInterface

@@ -4,6 +4,7 @@
 import * as maplibregl from '../lib/maplibre-gl.mjs';
 import { positionAt, prepLegs, fmtTime, fmtDate, fmtSpeed, settingsRef, esc, along, easeFlight } from './util.js';
 import { icon, modeIcon } from './icons.js';
+import { createGlobe, logoHTML } from './globe.js';
 
 export const STYLES = {
   liberty: { name: 'OpenFreeMap Liberty', url: 'https://tiles.openfreemap.org/styles/liberty' },
@@ -116,6 +117,26 @@ export function createMap(container, hudEl, { onTap, single } = {}) {
       }
       for (const id of ['jt-ap', 'jt-ap-label']) map.setLayoutProperty(id, 'visibility', S.showAirports === false ? 'none' : 'visible');
     }
+    // Stations & subway / rail lines from the vector tiles (OpenMapTiles schema), drawn bolder than the base style
+    const omt = map.getSource('openmaptiles');
+    const firstSymbol = (map.getStyle().layers || []).find(l => l.type === 'symbol' && !l.id.startsWith('jt-'));
+    if (omt && !map.getLayer('jt-transit-lines')) {
+      try {
+        map.addLayer({ id: 'jt-transit-lines', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 9,
+          filter: ['any', ['==', ['get', 'class'], 'transit'], ['all', ['==', ['get', 'class'], 'rail'], ['!', ['in', ['coalesce', ['get', 'service'], ''], ['literal', ['yard', 'siding', 'spur', 'crossover']]]]]],
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': ['match', ['get', 'class'], 'transit', '#9b59ff', '#6b7280'], 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 14, 3.2, 17, 5], 'line-opacity': ['match', ['coalesce', ['get', 'brunnel'], ''], 'tunnel', 0.55, 0.9], 'line-dasharray': ['match', ['coalesce', ['get', 'brunnel'], ''], 'tunnel', ['literal', [2, 1.2]], ['literal', [1, 0]]] } }, firstSymbol && firstSymbol.id);
+        const isStation = ['all', ['==', ['get', 'class'], 'railway'], ['in', ['coalesce', ['get', 'subclass'], ''], ['literal', ['station', 'halt', 'subway', 'subway_entrance', 'tram_stop', 'light_rail']]]];
+        map.addLayer({ id: 'jt-stations', type: 'circle', source: 'openmaptiles', 'source-layer': 'poi', minzoom: 11, filter: ['all', isStation, ['!=', ['get', 'subclass'], 'subway_entrance']],
+          paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2.5, 14, 5.5, 17, 8], 'circle-color': '#ffffff', 'circle-stroke-color': ['match', ['coalesce', ['get', 'subclass'], ''], 'tram_stop', '#ff4f9a', 'halt', '#6b7280', '#9b59ff'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 16, 3] } });
+        map.addLayer({ id: 'jt-station-labels', type: 'symbol', source: 'openmaptiles', 'source-layer': 'poi', minzoom: 13, filter: ['all', isStation, ['!=', ['get', 'subclass'], 'subway_entrance']],
+          layout: { 'text-field': ['coalesce', ['get', 'name:latin'], ['get', 'name']], 'text-font': labelFont(), 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 10, 17, 13], 'text-offset': [0, 1], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 8 },
+          paint: { 'text-color': '#3b1d73', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
+        map.addLayer({ id: 'jt-entrances', type: 'circle', source: 'openmaptiles', 'source-layer': 'poi', minzoom: 16, filter: ['all', ['==', ['get', 'class'], 'railway'], ['==', ['get', 'subclass'], 'subway_entrance']],
+          paint: { 'circle-radius': 3.5, 'circle-color': '#9b59ff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.2 } });
+      } catch (e) { console.warn('station layers', e); }
+    }
+    for (const id of ['jt-transit-lines', 'jt-stations', 'jt-station-labels', 'jt-entrances']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', S.stations === false ? 'none' : 'visible');
     add('jt-preview', { type: 'geojson', data: { type: 'FeatureCollection', features: previewFeatures } });
     add('jt-route', { type: 'geojson', data: empty });
     add('jt-done', { type: 'geojson', data: empty });
@@ -240,12 +261,38 @@ export function createMap(container, hudEl, { onTap, single } = {}) {
       <div class="hud-clock"><div class="hud-time">${fmtTime(t, tz)}</div><div class="hud-date">${fmtDate(t, tz)}</div><div class="hud-speed ${clock.scale > 1 ? 'fast' : ''}">${speedTxt}</div></div>
       ${s.progress >= 0 ? `<div class="hud-bar"><div style="width:${(s.progress * 100).toFixed(1)}%"></div></div>` : ''}
       ${s.speed ? `<div class="hud-kmh">${fmtSpeed(s.speed)}</div>` : ''}
-      ${!single && followUntil > Date.now() ? `<div class="hud-hint">Press X to follow again</div>` : ''}`;
+      ${!single && followUntil > Date.now() ? `<div class="hud-hint">Click a stick to follow again</div>` : ''}`;
+  }
+
+  // ---------- title screen overlay ----------
+  let titleEl = null, globe = null, titleOn = false;
+  async function setTitle(on) {
+    if (on === titleOn) return;
+    titleOn = on;
+    document.documentElement.classList.toggle('in-title', on);
+    if (on) {
+      if (!titleEl) {
+        titleEl = document.createElement('div');
+        titleEl.className = 'title-screen';
+        titleEl.innerHTML = `<canvas class="title-globe"></canvas><div class="title-logo">${logoHTML()}<div class="title-tag">Every road, rail line, flight and sea lane. In real time.</div></div><div class="title-press">${single ? '' : 'Use the bottom screen to begin'}</div>`;
+        container.parentNode.appendChild(titleEl);
+      }
+      titleEl.classList.remove('out');
+      titleEl.style.display = '';
+      try {
+        if (!globe) globe = await createGlobe(titleEl.querySelector('canvas'), single ? { cx: 0.29, cy: 0.64, r: 0.42, lon: -20 } : { cx: 0.68, cy: 0.52, r: 0.6, lon: -30 });
+        if (titleOn) globe.start();
+      } catch (e) { console.warn('title globe', e); }
+    } else if (titleEl) {
+      titleEl.classList.add('out');
+      setTimeout(() => { if (!titleOn) { titleEl.style.display = 'none'; globe && globe.stop(); } }, 900);
+    }
   }
 
   // ---------- messages from the brain ----------
   function msg(m) {
     switch (m.t) {
+      case 'title': setTitle(!!m.on); break;
       case 'settings': {
         const prev = S; S = m.s || {};
         settingsRef.h24 = S.h24; settingsRef.units = S.units;
@@ -283,7 +330,7 @@ export function createMap(container, hudEl, { onTap, single } = {}) {
       case 'pad':
         if (m.k === 'l1') map.easeTo({ zoom: map.getZoom() - 1, duration: 250 });
         if (m.k === 'r1') map.easeTo({ zoom: map.getZoom() + 1, duration: 250 });
-        if (m.k === 'x') followUntil = 0;
+        if (m.k === 'follow') followUntil = 0;
         break;
     }
   }

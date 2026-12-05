@@ -35,15 +35,15 @@ async function startMap(withPhone) {
 
 async function startBrain(mapMsg) {
   await loadData();
-  E.load();
-  E.applySettingsRefs();
+  E.migrate();
+  E.loadSettings();
   if (mapMsg) E.attachLocalMap(mapMsg);
   const phone = await import('./phone.js');
   app.insertAdjacentHTML('beforeend', `<div id="phone" class="phone"></div>`);
   phone.mount(document.getElementById('phone'));
   E.startLoop();
   E.sendAll();
-  if (E.state.started) E.refreshPlace();
+  phone.boot(bridge.getResume());
   window.__E = E;
   window.__flush = () => E.saveNow();
   return phone;
@@ -75,9 +75,9 @@ async function startBrain(mapMsg) {
       if (msg.t === 'pad') {
         if (msg.k === 'select') { document.body.classList.toggle('panel-hidden'); return; }
         if (msg.k === 'l1' || msg.k === 'r1') { m.msg(msg); return; }
-        if (document.body.classList.contains('panel-hidden') && msg.k !== 'start' && msg.k !== 'y') {
+        if (document.body.classList.contains('panel-hidden') && !['start', 'y', 'x'].includes(msg.k)) {
           if (msg.k === 'a' || msg.k === 'b' || msg.k === 'back') document.body.classList.remove('panel-hidden');
-          else if (msg.k === 'x') m.msg(msg);
+          else if (msg.k === 'follow') m.msg({ t: 'recenter' });
           return;
         }
         phone.pad(msg.k, msg.rep);
@@ -91,7 +91,7 @@ async function startBrain(mapMsg) {
 
 // Desktop development: keyboard -> controller
 if (!bridge.native) {
-  const K = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'a', Escape: 'b', Backspace: null, '[': 'l1', ']': 'r1', Tab: 'select', Home: 'start', F2: 'y', F3: 'x' };
+  const K = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'a', Escape: 'b', Backspace: null, '[': 'l1', ']': 'r1', Tab: 'select', Home: 'start', F2: 'y', F3: 'x', F4: 'follow' };
   window.addEventListener('keydown', e => {
     if (role === 'top') return;
     const k = K[e.key];

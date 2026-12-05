@@ -7,6 +7,9 @@ import { air, sea, loadSea, nearestAirports, searchAirports, flightsBetween, con
 import { icon, modeIcon } from './icons.js';
 import { esc, fmtTime, fmtDate, fmtDur, fmtDist, fmtMoney, flag, dist, greatCircle, positionAt, hash, zoned, fromLocal, tzOffset } from './util.js';
 import { STYLES } from './map.js';
+import * as music from './music.js';
+import { drawScene, pickScene, skyAt } from './scenes.js';
+import { logoHTML } from './globe.js';
 
 let root, viewEl, nowEl, sbEl, toastEl;
 const stack = [];
@@ -29,7 +32,7 @@ function open(id, params = {}, replace = false) {
   if (cur) { cur._focus = Math.max(0, viewFocusables().indexOf(focusEl)); cur._scroll = viewEl.scrollTop; }
   if (replace) stack.pop();
   const scr = SCREENS[id](params);
-  scr.id = id;
+  scr.id = id; scr.params = params;
   stack.push(scr);
   show(scr, true);
 }
@@ -37,9 +40,11 @@ function back() {
   if (stack.length <= 1) { if (cur && cur.id !== 'home') open('home', {}, true); return; }
   const leaving = stack.pop();
   if (leaving.leave) leaving.leave();
+  if (stack.length === 0) { open(E.currentSlot() ? 'home' : 'title'); return; }
   show(stack[stack.length - 1], false);
 }
 function home() {
+  if (!E.currentSlot()) { while (stack.length > 1) { const s = stack.pop(); if (s.leave) s.leave(); } show(stack[0], false); return; }
   while (stack.length > 1) { const s = stack.pop(); if (s.leave) s.leave(); }
   if (!stack.length || stack[0].id !== 'home') { stack.length = 0; open('home'); return; }
   show(stack[0], false);
@@ -58,6 +63,7 @@ function draw() {
   const keep = focusEl && viewEl.contains(focusEl) ? inView.indexOf(focusEl) : -1;
   const scroll = viewEl.scrollTop;
   root.dataset.screen = cur.id;
+  root.dataset.mode = cur.mode || (cur.params && cur.params.fromTitle ? 'title' : 'game');
   viewEl.innerHTML = `<div class="hdr">${stack.length > 1 ? `<button class="hdr-back f" data-a="__back">${icon('back')}</button>` : ''}<div class="hdr-t">${cur.title || ''}</div>${cur.hdrRight ? cur.hdrRight() : ''}</div><div class="body">${cur.view()}</div>`;
   viewEl.scrollTop = scroll;
   if (keep >= 0) { const v = viewFocusables(); setFocusEl(v[Math.min(keep, v.length - 1)], false); }
@@ -128,10 +134,11 @@ export function pad(k, rep) {
     }
     case 'a': { if (focusEl && root.contains(focusEl)) focusEl.click(); else setFocus(firstBody()); return; }
     case 'b': case 'back': back(); return;
-    case 'start': home(); return;
-    case 'select': if (E.state.journey) open('journey'); else open('go'); return;
-    case 'y': if (!rep) { const s = E.cycleSpeed(1); flash(s === 1 ? 'Real time' : `Time ×${s}`); } return;
-    case 'x': E.mapCmd({ t: 'pad', k: 'x' }); flash('Following you'); return;
+    case 'start': if (!E.currentSlot()) { const c = root.querySelector('[data-a="continue"]'); if (c && cur.id === 'title') c.click(); return; } home(); return;
+    case 'select': if (!E.currentSlot()) return; if (cur && cur.id === 'watch') back(); else open('watch'); return;
+    case 'y': if (!E.currentSlot()) return; if (!rep) { const s = E.cycleSpeed(1); flash(s === 1 ? 'Real time' : `Time ×${s}`); } return;
+    case 'x': if (!E.currentSlot()) return; if (!rep) { const s = E.cycleSpeed(-1); flash(s === 1 ? 'Real time' : `Time ×${s}`); } return;
+    case 'follow': E.mapCmd({ t: 'recenter' }); flash('Following you'); return;
     case 'l1': case 'r1': E.mapCmd({ t: 'pad', k }); return;
   }
 }
@@ -154,6 +161,7 @@ const GLOBAL_ACTS = {
   skip() { const t = E.nextEvent(); if (t) { E.jumpTo(t); flash('Skipped ahead'); } },
   speed() { const s = E.cycleSpeed(1); flash(s === 1 ? 'Real time' : `Time ×${s}`); },
   journey() { if (E.state.journey) open('journey'); else open('go'); },
+  watch() { open('watch'); },
 };
 
 let flashT = 0;
@@ -166,13 +174,14 @@ export function flash(msg, ms = 1800) {
 
 // ---------- status bar + "now" strip ----------
 function renderBars() {
+  if (!E.currentSlot()) return;
   const st = E.state, t = E.now(), tz = E.tzHere();
   const sc = st.clock.scale;
   sbEl.innerHTML = `<span class="sb-time">${fmtTime(t, tz)}</span><span class="sb-place">${flag(st.player.cc)} ${esc(st.player.city || '')}</span><span class="sb-speed ${sc > 1 ? 'fast' : ''}" data-a="speed">${st.clock.paused ? 'II' : sc === 1 ? '1×' : sc + '×'}</span>${st.settings.money === 'sandbox' ? '' : `<span class="sb-money">${fmtMoney(st.wallet.balance)}</span>`}`;
   const s = E.status();
   const skippable = E.nextEvent() > 0;
   nowEl.className = 'now ' + s.mode;
-  nowEl.innerHTML = `<div class="now-main" data-a="journey"><div class="now-ic">${icon(s.mode === 'idle' ? 'idle' : s.mode === 'wait' ? 'wait' : s.icon === 'transit' ? 'train' : s.icon || 'go')}</div><div class="now-txt"><div class="now-t">${esc(s.title)}</div><div class="now-s">${esc(s.sub || '')}</div></div></div>${skippable ? `<button class="now-skip f" data-a="skip">${icon('ffwd')}<span>Skip</span></button>` : ''}${s.progress >= 0 ? `<div class="now-bar"><div style="width:${(s.progress * 100).toFixed(1)}%"></div></div>` : ''}`;
+  nowEl.innerHTML = `<div class="now-main" data-a="journey"><div class="now-ic">${icon(s.mode === 'idle' ? 'idle' : s.mode === 'wait' ? 'wait' : s.icon === 'transit' ? 'train' : s.icon || 'go')}</div><div class="now-txt"><div class="now-t">${esc(s.title)}</div><div class="now-s">${esc(s.sub || '')}</div></div></div><button class="now-watch f" data-a="watch" title="Watch">${icon('film')}</button>${skippable ? `<button class="now-skip f" data-a="skip">${icon('ffwd')}<span>Skip</span></button>` : ''}${s.progress >= 0 ? `<div class="now-bar"><div style="width:${(s.progress * 100).toFixed(1)}%"></div></div>` : ''}`;
   // the strip was rebuilt: if focus lived there, move it to its replacement (or back to the screen)
   if (focusEl && !root.contains(focusEl)) { const sk = nowEl.querySelector('.now-skip'); if (sk) setFocusEl(sk, false); else setFocus(firstBody(), false); }
 }
@@ -184,6 +193,7 @@ const OPTS = {
   sky: { label: 'Atmosphere glow', vals: [true, false], name: v => v ? 'On' : 'Off' },
   mapLabels: { label: 'Map labels', vals: [true, false], name: v => v ? 'Shown' : 'Hidden' },
   showAirports: { label: 'Airports on map', vals: [true, false], name: v => v ? 'Shown' : 'Hidden' },
+  stations: { label: 'Stations & metro lines', vals: [true, false], name: v => v ? 'Highlighted' : 'Normal' },
   showSeaLanes: { label: 'Shipping lanes', vals: [false, true], name: v => v ? 'Shown' : 'Hidden' },
   follow: { label: 'Camera', vals: ['follow', 'heading', 'free'], name: v => ({ follow: 'Follow (north up)', heading: 'Follow (heading up)', free: 'Free' }[v]) },
   autoZoom: { label: 'Auto zoom by transport', vals: [true, false], name: v => v ? 'On' : 'Off' },
@@ -198,6 +208,8 @@ const OPTS = {
   h24: { label: 'Clock', vals: [true, false], name: v => v ? '24-hour' : '12-hour' },
   swapAB: { label: 'A / B buttons', vals: [false, true], name: v => v ? 'Swapped (Nintendo style)' : 'Xbox style (A = select)' },
   money: { label: 'Money', vals: ['sandbox', 'budget'], name: v => v === 'sandbox' ? 'Unlimited (sandbox)' : 'Budget challenge' },
+  musicVol: { label: 'Music volume', vals: ['off', 'low', 'med', 'high'], name: v => ({ off: 'Off', low: 'Low', med: 'Medium', high: 'High' }[v]) },
+  musicInGame: { label: 'Music while travelling', vals: [false, true], name: v => v ? 'On (quiet)' : 'Title screen only' },
   notifications: { label: 'Trip notifications', vals: [true, false], name: v => v ? 'On' : 'Off' },
   keepAwake: { label: 'Keep screen on while travelling', vals: [true, false], name: v => v ? 'On' : 'Off' },
 };
@@ -211,6 +223,7 @@ function cycleOpt(k, d) {
   const i = o.vals.findIndex(v => v === E.state.settings[k]);
   const v = o.vals[(i + d + o.vals.length) % o.vals.length];
   E.setSetting(k, v);
+  if (k === 'musicVol' || k === 'musicInGame') music.setScene(E.currentSlot() ? 'game' : 'title', E.state.settings);
   applyTheme();
   draw();
 }
@@ -279,7 +292,85 @@ const SCREENS = {
     },
   }),
 
-  // ------------------------------------------------------------------ first run
+  // ------------------------------------------------------------------ title screen
+  title: () => ({
+    mode: 'title', title: '',
+    view() {
+      const last = E.latestSlot();
+      const items = [];
+      if (last) items.push(`<button class="tbtn f primary" data-a="continue"><span class="tb-ic">${icon('play')}</span><span class="tb-main"><b>Continue</b><small>${flag(last.cc)} ${esc(last.travelling ? last.journeyTitle : last.place)} · ${esc(slotLine(last))}</small></span></button>`);
+      items.push(`<button class="tbtn f ${last ? '' : 'primary'}" data-a="newgame"><span class="tb-ic">${icon('go')}</span><span class="tb-main"><b>New journey</b><small>Start anywhere on Earth</small></span></button>`);
+      items.push(`<button class="tbtn f" data-a="load"><span class="tb-ic">${icon('journal')}</span><span class="tb-main"><b>Load journey</b><small>${E.SLOTS.filter(s => E.slotInfo(s)).length} of 3 slots used</small></span></button>`);
+      items.push(`<div class="tb-row"><button class="tbtn small f" data-a="settings">${icon('gear')}<b>Settings</b></button><button class="tbtn small f" data-a="credits">${icon('star')}<b>Credits</b></button>${bridge.native ? `<button class="tbtn small f" data-a="quitapp">${icon('close')}<b>Quit</b></button>` : ''}</div>`);
+      return `<div class="title-top">${logoHTML('small')}</div><div class="tmenu">${items.join('')}</div><div class="tfoot">A select · B back · ${bridge.native ? 'v0.2' : 'browser build'}</div>`;
+    },
+    acts: {
+      continue() { const l = E.latestSlot(); if (l) startSlot(l.slot, false); },
+      newgame() { open('slots', { mode: 'new' }); },
+      load() { open('slots', { mode: 'load' }); },
+      settings() { open('settings', { fromTitle: true }); },
+      credits() { open('credits'); },
+      quitapp() { E.saveNow(); bridge.exitApp(); },
+    },
+  }),
+  slots: ({ mode }) => ({
+    mode: 'title', title: mode === 'new' ? 'New journey · choose a slot' : 'Load journey',
+    view() {
+      return E.SLOTS.map(s => {
+        const info = E.slotInfo(s);
+        const card = info ? `<div class="slot-n">Slot ${s}</div><div class="slot-t">${flag(info.cc)} ${esc(info.travelling ? info.journeyTitle : info.place)}</div><div class="slot-s">${esc([info.city, info.country].filter(Boolean).join(', '))}</div><div class="slot-s">${esc(slotLine(info))}</div>`
+          : `<div class="slot-n">Slot ${s}</div><div class="slot-t muted">Empty</div><div class="slot-s">${mode === 'new' ? 'Start a new journey here' : 'Nothing saved yet'}</div>`;
+        return `<div class="slot"><button class="slot-main f ${info ? '' : 'empty'}" data-a="pick" data-arg="${s}">${card}</button>${info ? `<button class="slot-del f" data-a="del" data-arg="${s}" title="Delete">${icon('close')}</button>` : ''}</div>`;
+      }).join('') + note(mode === 'new' ? 'Starting in a used slot replaces that journey.' : 'Your journey is saved automatically as you travel.');
+    },
+    acts: {
+      pick(s) {
+        const info = E.slotInfo(s);
+        if (mode === 'load') { if (info) startSlot(s, false); else open('slots', { mode: 'new' }, true); return; }
+        if (info) open('confirm', { fromTitle: true, text: `Replace the journey in slot ${s} (${info.place})?`, yes: () => startSlot(s, true) });
+        else startSlot(s, true);
+      },
+      del(s) { const info = E.slotInfo(s); open('confirm', { fromTitle: true, text: `Delete the journey in slot ${s} (${info ? info.place : ''})? This can't be undone.`, yes: () => { E.deleteGame(s); back(); draw(); flash('Deleted'); } }); },
+    },
+  }),
+  credits: () => ({
+    mode: 'title', title: 'Credits',
+    view() {
+      return `<div class="credits">${logoHTML('small')}
+        <p>A slow-travel sandbox for the AYN Thor.</p>
+        <p><b>Map data</b> © OpenStreetMap contributors<br><b>Map tiles</b> OpenFreeMap · Esri · CARTO · OpenTopoMap<br><b>Timetables</b> Transitous (MOTIS)<br><b>Roads</b> OSRM via FOSSGIS<br><b>Places</b> Photon by komoot<br><b>Airline routes</b> Jonty/airline-route-data<br><b>Sea lanes</b> searoute · Eurostat<br><b>Coastlines</b> Natural Earth via world-atlas<br><b>Rendering</b> MapLibre GL JS · d3-geo</p>
+        <p><b>Music</b> "Just Travel" menu theme, original</p></div>`;
+    },
+  }),
+
+  // ------------------------------------------------------------------ cutscene viewer
+  watch: () => {
+    let raf = 0, canvas = null, ctx = null, t0 = performance.now(), showCap = true;
+    const scr = {
+      mode: 'watch', title: '',
+      view() { return `<canvas class="scene"></canvas><div class="watch-hint">B back · A ${showCap ? 'hide' : 'show'} caption</div>`; },
+      after(el) {
+        canvas = el.querySelector('canvas.scene'); ctx = canvas.getContext('2d');
+        cancelAnimationFrame(raf);
+        const loop = now => { raf = requestAnimationFrame(loop); render((now - t0) / 1000); };
+        raf = requestAnimationFrame(loop);
+      },
+      onPad(k) { if (k === 'a') { showCap = !showCap; draw(); return true; } if (k === 'b' || k === 'back') { back(); return true; } return false; },
+      leave() { cancelAnimationFrame(raf); },
+      acts: {},
+    };
+    scr.acts = {};
+    function render(t) {
+      if (!canvas || !canvas.isConnected) { cancelAnimationFrame(raf); return; }
+      const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+      if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const info = sceneInfo();
+      if (!showCap) { info.title = ''; }
+      drawScene(info.scene, ctx, w, h, t, info);
+    }
+    return scr;
+  },
   start: () => ({
     title: 'Where does your trip begin?',
     view() {
@@ -449,6 +540,119 @@ const SCREENS = {
     return scr;
   },
 
+  // ------------------------------------------------------------------ Transit app: stations near you, live boards
+  transit: () => {
+    const ts = { stops: null, err: '', at: null };
+    const scr = {
+      title: 'Transit',
+      init() { load(); },
+      view() {
+        const out = [];
+        out.push(row('search', plan.dest ? `Plan a trip to ${esc(plan.dest.name)}` : 'Plan a trip…', plan.dest ? 'Best connections with real timetables' : 'Search a destination, get door-to-door connections', '', 'plan', '', 'big'));
+        if (plan.dest) out.push(row('pin', 'Somewhere else…', '', '', 'other'));
+        out.push(sec('Stations near you'));
+        if (ts.err) out.push(note(esc(ts.err)) + btn('Try again', 'retry'));
+        else if (!ts.stops) out.push(spinner('Finding stations…'));
+        else if (!ts.stops.length) out.push(note('No public transport stops within 3 km. Walk, hail a ride, or plan a trip to a bigger place.'));
+        else ts.stops.slice(0, 25).forEach((s, i) => out.push(row(stopIcon(s.modes), esc(s.name), `${fmtDist(s.d)} away${s.modes ? ' · ' + modesText(s.modes) : ''}`, '', 'stop', i)));
+        return out.join('');
+      },
+      acts: {
+        plan() { if (plan.dest) open('transitList'); else open('search', { purpose: 'dest', title: 'Where to?', onPick: d => { setDest(d); back(); open('transitList'); } }); },
+        other() { open('search', { purpose: 'dest', title: 'Where to?', onPick: d => { setDest(d); back(); open('transitList'); } }); },
+        stop(i) { open('board', { stop: ts.stops[+i] }); },
+        retry() { load(); },
+      },
+      leave() { E.clearPreview(); },
+    };
+    async function load() {
+      ts.err = ''; ts.stops = null; refresh(scr);
+      const [lon, lat] = E.here();
+      try {
+        let s = await svc.nearbyStops(lon, lat, 1.2);
+        if (s.length < 3) s = await svc.nearbyStops(lon, lat, 3);
+        ts.stops = s;
+        E.preview(s.slice(0, 25).map(x => destPt(x, x.name, '#9b59ff')), false);
+      } catch (e) { ts.err = 'The timetable service could not be reached (' + e.message + ').'; }
+      refresh(scr);
+    }
+    return scr;
+  },
+
+  board: ({ stop }) => {
+    const bs = { list: null, err: '', from: 0 };
+    const walkMs = () => dist(E.here(), [stop.lon, stop.lat]) * 1.3 / 4.8 * 3600e3;
+    const scr = {
+      title: stop.name,
+      init() { E.preview([destPt(stop, stop.name, '#9b59ff')], false); E.mapCmd({ t: 'fly', p: [stop.lon, stop.lat], z: 16, hold: 8000 }); load(E.now()); },
+      view() {
+        const tz = tzOf(stop);
+        const out = [`<div class="dest-s pad">${fmtDist(dist(E.here(), [stop.lon, stop.lat]))} away · about ${fmtDur(walkMs())} on foot</div>`];
+        if (bs.err) return out.join('') + note(esc(bs.err)) + btn('Try again', 'retry');
+        if (!bs.list) return out.join('') + spinner('Loading departures…');
+        if (!bs.list.length) return out.join('') + note('No departures in the next few hours.') + btn('Later departures', 'later');
+        const reach = E.now() + walkMs();
+        bs.list.forEach((d, i) => {
+          const late = d.dep < reach;
+          out.push(`<div class="row f dep ${late ? 'gone' : ''}" data-a="pick" data-arg="${i}"><div class="dep-t">${fmtTime(d.dep, tz)}${d.realTime ? '<i class="rt"></i>' : ''}</div><div class="row-main"><div class="row-t"><span class="chip" style="${d.color ? `background:${d.color};color:${textOn(d.color)}` : ''}">${icon(modeIcon('transit', d.mode))}${esc(d.line || svc.TRANSIT_LABEL[d.mode] || '')}</span> ${esc(d.headsign)}</div><div class="row-s">${d.from.track ? 'Platform ' + esc(d.from.track) + ' · ' : ''}${esc(svc.TRANSIT_LABEL[d.mode] || '')}${d.agency ? ' · ' + esc(d.agency) : ''}</div></div><div class="row-r muted">${fmtDur(d.dep - E.now())}</div></div>`);
+        });
+        out.push(btn('Later departures', 'later'));
+        return out.join('');
+      },
+      acts: {
+        pick(i) { open('hop', { dep: bs.list[+i], stop }); },
+        later() { load((bs.list && bs.list.length ? bs.list[bs.list.length - 1].dep : E.now()) + 60000); },
+        retry() { load(bs.from || E.now()); },
+      },
+      leave() { E.clearPreview(); },
+    };
+    async function load(t) {
+      bs.from = t; bs.list = null; bs.err = ''; refresh(scr);
+      try {
+        const lists = await Promise.all(stop.ids.slice(0, 4).map(id => svc.departures(id, t).catch(() => [])));
+        const seen = new Set();
+        bs.list = lists.flat().filter(d => { const k = d.tripId + d.dep; if (seen.has(k)) return false; seen.add(k); return d.next.length; }).sort((a, b) => a.dep - b.dep).slice(0, 30);
+      } catch (e) { bs.err = 'Departures could not be loaded (' + e.message + ').'; }
+      refresh(scr);
+    }
+    return scr;
+  },
+
+  hop: ({ dep, stop }) => ({
+    title: `${svc.TRANSIT_LABEL[dep.mode] || 'Line'} ${dep.line} → ${dep.headsign}`,
+    init() { E.preview([lineF([[dep.from.lon, dep.from.lat], ...dep.next.map(s => [s.lon, s.lat])], dep.color || '#9b59ff', 4), ...dep.next.map(s => destPt(s, '', dep.color || '#9b59ff')), destPt(dep.from, dep.from.name, '#ffffff')]); },
+    view() {
+      const tz = tzOf(dep.from);
+      return `<div class="dest-s pad">Departs ${fmtTime(dep.dep, tz)} from ${esc(dep.from.name)}${dep.from.track ? ', platform ' + esc(dep.from.track) : ''}. Where do you want to get off?</div>` +
+        dep.next.map((s, i) => row(i === dep.next.length - 1 ? 'pin' : '<span class="stopdot"></span>', esc(s.name), `arrive ${fmtTime(s.arr, tz)} · ${fmtDur(s.arr - dep.dep)}`, money(fare(dep, i)), 'off', i)).join('');
+    },
+    acts: {
+      async off(i) {
+        if (E.state.journey) return flash('Finish your current trip first');
+        const to = dep.next[+i];
+        const here = E.here(), st = [dep.from.lon, dep.from.lat];
+        let walk = null;
+        if (dist(here, st) > 0.06) { try { walk = await svc.road('foot', here, st); } catch (e) { walk = svc.approxRoad('foot', here, st); } }
+        const t = E.now();
+        if (walk && t + walk.sec * 1000 > dep.dep - 20000) return flash("You can't reach the platform in time. Pick a later one.");
+        if (dep.dep < t) return flash('That one has left');
+        const price = fare(dep, +i);
+        if (!E.pay(price)) return flash('Not enough money');
+        let shape = null;
+        try { shape = await svc.tripShape(dep.tripId); } catch (e) {}
+        const stopsPath = [st, ...dep.next.slice(0, +i + 1).map(s => [s.lon, s.lat])];
+        const coords = shape && shape.length > 1 ? svc.clipLine(shape, st, [to.lon, to.lat]) : stopsPath;
+        const label = svc.TRANSIT_LABEL[dep.mode] || 'Transit';
+        const tk = E.addTicket({ kind: 'transit', title: `${label} ${dep.line} to ${to.name}`, sub: `${dep.from.name} → ${to.name}`, dep: dep.dep, arr: to.arr, price, tz: tzOf(dep.from), data: { lines: [dep.line] } });
+        const legs = [];
+        if (walk) legs.push({ kind: 'walk', title: `Walk to ${dep.from.name}`, doing: `Walking to ${dep.from.name}`, sub: fmtDist(walk.km), dep: t, arr: t + walk.sec * 1000, coords: walk.coords });
+        legs.push({ kind: 'transit', mode: dep.mode, color: dep.color, line: dep.line, headsign: dep.headsign, track: dep.from.track, title: `${label} ${dep.line} → ${dep.headsign}`, doing: `On the ${label.toLowerCase()} ${dep.line} to ${to.name}`, sub: dep.agency, wait: `${dep.from.track ? 'Platform ' + dep.from.track + ' · ' : ''}${dep.line} to ${dep.headsign}`, dep: dep.dep, arr: to.arr, coords, to });
+        if (E.startJourney({ kind: 'transit', title: `${label} ${dep.line} to ${to.name}`, fromName: E.state.player.name, toName: to.name, legs, tickets: [tk.id] })) { E.clearPreview(); home(); open('journey'); }
+      },
+    },
+    leave() { E.clearPreview(); },
+  }),
+
   // ------------------------------------------------------------------ public transport list
   transitList: () => {
     const scr = {
@@ -509,7 +713,7 @@ const SCREENS = {
         if (!E.pay(price)) return flash('Not enough money');
         const tk = E.addTicket({ kind: 'transit', title: `Ticket to ${plan.dest.name}`, sub: it.legs.filter(l => l.transit).map(l => `${svc.TRANSIT_LABEL[l.mode] || ''} ${l.line}`).join(' → '), dep: it.dep, arr: it.arr, price, tz: E.tzHere(), data: { lines: it.legs.filter(l => l.transit).map(l => l.line) } });
         const legs = it.legs.map(l => l.transit ? {
-          kind: 'transit', mode: l.mode, color: l.color, title: `${svc.TRANSIT_LABEL[l.mode] || 'Transit'} ${l.line}${l.headsign ? ' → ' + l.headsign : ''}`,
+          kind: 'transit', mode: l.mode, color: l.color, line: l.line, headsign: l.headsign, track: l.from.track, title: `${svc.TRANSIT_LABEL[l.mode] || 'Transit'} ${l.line}${l.headsign ? ' → ' + l.headsign : ''}`,
           doing: `On the ${svc.TRANSIT_LABEL[l.mode] || 'train'} ${l.line} to ${l.to.name}`, sub: l.agency,
           wait: `${l.from.track ? 'Platform ' + l.from.track + ' · ' : ''}${l.line} to ${l.headsign || l.to.name}`,
           dep: l.dep, arr: l.arr, coords: l.coords, to: l.to,
@@ -792,12 +996,13 @@ const SCREENS = {
       }).join('');
       const last = j.legs[j.legs.length - 1];
       return `<div class="dest-s pad">${esc(j.title)} · arrive ${fmtTime(last.arr, placeInfo(last.coords[0][0], last.coords[0][1]).tz)} (${fmtDur(last.arr - t)})</div>
-        <div class="btns">${E.nextEvent() ? btn(`${icon('ffwd')} Skip wait`, 'skip') : ''}${btn(`${icon('globe')} Overview`, 'overview')}${btn(`${icon('target')} Follow`, 'follow')}${E.canCancel() ? btn('Stop here', 'cancel', '', 'danger') : ''}</div>
+        <div class="btns">${btn(`${icon('film')} Watch`, 'watch', '', 'primary')}${E.nextEvent() ? btn(`${icon('ffwd')} Skip wait`, 'skip') : ''}${btn(`${icon('globe')} Overview`, 'overview')}${btn(`${icon('target')} Follow`, 'follow')}${E.canCancel() ? btn('Stop here', 'cancel', '', 'danger') : ''}</div>
         <div class="timeline">${items}</div>`;
     },
     acts: {
       skip() { GLOBAL_ACTS.skip(); draw(); },
       overview() { E.mapCmd({ t: 'overview' }); },
+      watch() { open('watch'); },
       follow() { E.mapCmd({ t: 'recenter' }); },
       cancel() { if (E.cancelJourney()) { flash('Trip stopped'); draw(); } },
     },
@@ -828,7 +1033,7 @@ const SCREENS = {
       return `<div class="bigclock"><div class="bc-t">${fmtTime(t, tz)}</div><div class="bc-d">${fmtDate(t, tz)} · ${esc(tz.replace(/_/g, ' '))}</div><div class="bc-s">${c.paused ? 'Paused' : c.scale === 1 ? 'Real time (1 second = 1 second)' : `×${c.scale}: 1 real second = ${fmtDur(c.scale * 1000)}`}</div></div>
         <div class="speeds">${E.SPEEDS.map(s => `<button class="spd f ${s === c.scale ? 'on' : ''}" data-a="set" data-arg="${s}">${s}×</button>`).join('')}</div>
         <div class="btns">${btn(c.paused ? `${icon('play')} Resume` : `${icon('pause')} Pause`, 'pause')}${E.nextEvent() ? btn(`${icon('ffwd')} Skip wait`, 'skip') : ''}${btn('Back to real time', 'real')}</div>
-        ${note('Press Y anywhere to change speed. Timetables and flights follow the in-game clock, so speeding up makes departures arrive sooner.')}`;
+        ${note('Y speeds time up, X slows it down. Timetables and flights follow the in-game clock, so speeding up makes departures arrive sooner.')}`;
     },
     acts: {
       set(s) { E.setScale(+s); draw(); },
@@ -839,38 +1044,118 @@ const SCREENS = {
   }),
 
   // ------------------------------------------------------------------ settings
-  settings: () => ({
+  settings: (sp = {}) => ({
     title: 'Settings',
     view() {
       const ds = bridge.dualState();
-      return `${sec('Map')}${['mapStyle', 'globe', 'sky', 'mapLabels', 'showAirports', 'showSeaLanes'].map(optRow).join('')}
+      const inGame = !!E.currentSlot();
+      return `${inGame ? row('home', 'Save & quit to title', `Slot ${E.currentSlot()} · saved automatically`, '', 'quit', '', 'big') : ''}
+        ${sec('Sound')}${['musicVol', 'musicInGame'].map(optRow).join('')}
+        ${sec('Map')}${['mapStyle', 'globe', 'sky', 'mapLabels', 'stations', 'showAirports', 'showSeaLanes'].map(optRow).join('')}
         ${sec('Camera')}${['follow', 'autoZoom', 'pitch'].map(optRow).join('')}
         ${sec('Look')}${['routeColor', 'dotColor', 'dotSize', 'accent', 'uiTheme', 'uiScale'].map(optRow).join('')}
         ${sec('Game')}${['units', 'h24', 'swapAB', 'money', 'notifications', 'keepAwake'].map(optRow).join('')}
         ${ds !== 'none' ? row('swap', 'Dual screen', ds === 'on' ? 'Map on top, phone on the bottom screen' : 'Everything on the top screen', ds === 'on' ? 'On' : 'Off', 'dual') : ''}
         ${E.state.settings.money === 'budget' ? row('wallet', 'Wallet', fmtMoney(E.state.wallet.balance), 'Top up', 'topup') : ''}
-        ${sec('World')}
+        ${inGame ? `${sec('World')}
         ${row('pin', 'Start somewhere else', 'Teleport to a new starting point (keeps your journal)', '', 'teleport')}
-        ${row('close', 'Reset game', 'Clear tickets, journal and stats', '', 'reset')}
+        ${row('close', 'Reset this save', 'Clear tickets, journal and stats in this slot', '', 'reset')}` : ''}
         ${sec('About')}
         ${note('Just Travel · map data © OpenStreetMap contributors · tiles OpenFreeMap, Esri, CARTO, OpenTopoMap · timetables Transitous (MOTIS) · routing OSRM/FOSSGIS · geocoding Photon by komoot · airline routes from Jonty/airline-route-data · sea lanes from searoute (Eurostat). Flight and sailing times are generated from the real route network.')}`;
     },
     acts: {
       dual() { bridge.setDual(bridge.dualState() !== 'on'); },
+      quit() { enterTitle(); },
       topup() { E.state.wallet.balance += 1000; E.save(); flash('+$1,000'); draw(); },
       teleport() { if (E.state.journey) return flash('Finish your trip first'); open('start'); },
-      reset() { open('confirm', { text: 'Reset everything? Tickets, journal and stats will be cleared.', yes: () => { E.resetGame(); stack.length = 0; open('start'); } }); },
+      reset() { open('confirm', { text: 'Reset this save? Tickets, journal and stats in this slot will be cleared.', yes: () => { E.resetGame(); stack.length = 0; open('start'); } }); },
     },
   }),
 
-  confirm: ({ text, yes }) => ({
-    title: 'Are you sure?',
+  confirm: ({ text, yes, fromTitle }) => ({
+    title: 'Are you sure?', mode: fromTitle ? 'title' : undefined,
     view() { return `${note(esc(text))}<div class="btns">${btn('Cancel', '__back')}${btn('Yes', 'yes', '', 'danger')}</div>`; },
     acts: { yes() { yes(); } },
   }),
 };
 
 // ---------- helpers ----------
+function slotLine(i) {
+  const h = Math.floor(i.playMs / 3600e3), m = Math.round((i.playMs % 3600e3) / 60000);
+  return `${i.countries} ${i.countries === 1 ? 'country' : 'countries'} · ${fmtDist(i.km)} · ${h ? h + 'h ' : ''}${m}m played`;
+}
+export function enterTitle() {
+  if (E.currentSlot()) E.quitToTitle();
+  bridge.setResume('');
+  for (const s of stack) if (s.leave) s.leave();
+  stack.length = 0;
+  E.mapCmd({ t: 'title', on: true });
+  music.setScene('title', E.state.settings);
+  open('title');
+}
+function startSlot(name, fresh) {
+  for (const s of stack) if (s.leave) s.leave();
+  stack.length = 0;
+  if (fresh) E.newGame(name); else E.loadGame(name);
+  bridge.setResume(name);
+  E.mapCmd({ t: 'title', on: false });
+  music.setScene('game', E.state.settings);
+  music.jingle(E.state.settings);
+  if (!E.state.started) open('start');
+  else { open('home'); if (E.state.journey) open('journey'); E.refreshPlace(); }
+  renderBars();
+}
+/** Everything the cutscene needs to know about the current moment. */
+function sceneInfo() {
+  const st = E.state, t = E.now(), s = E.status(), j = st.journey;
+  let leg = null, pos = null, here = E.here();
+  if (j) { pos = positionAt(j.legs, t); leg = pos.done ? null : j.legs[Math.min(pos.leg, j.legs.length - 1)]; here = pos.p; }
+  const tz = placeInfo(here[0], here[1]).tz;
+  const z = zoned(t, tz);
+  const info = { tod: z.h + z.mi / 60, title: s.title, sub: s.sub, progress: s.progress, accent: st.settings.accent, scene: pickScene({ status: s, leg, pos }) };
+  if (!leg) return info;
+  const left = leg.dep - t;
+  info.countdown = pos.waiting ? (left > 0 ? 'in ' + fmtDur(left) : 'now') : '';
+  info.line = leg.line || (leg.title || '').replace(/^.*?(\S+) →.*$/, '$1');
+  info.headsign = leg.headsign || ''; info.track = leg.track || ''; info.color = leg.color;
+  info.underground = leg.mode === 'SUBWAY' && (info.scene === 'platform' || Math.floor((pos.frac || 0) * 7) % 3 !== 2);
+  if (info.scene === 'platform' || (info.scene === 'curb' && leg.kind === 'transit')) {
+    info.arrive = pos.waiting && left < 90000 ? 1 - left / 90000 : 0;
+    if (info.scene === 'curb') { info.app = `${svc.TRANSIT_LABEL[leg.mode] || 'Bus'} ${info.line}`; info.waitText = info.countdown; info.carColor = leg.color || '#2f7bff'; info.matched = true; }
+  }
+  if (info.scene === 'curb' && leg.kind === 'ride') {
+    const r = j.ride || {};
+    info.app = r.app ? `${r.app} · ${r.name || ''}` : 'Ride';
+    if (leg.ghost) { info.matched = !pos.waiting; info.arrive = pos.waiting ? 0 : Math.max(0, (pos.frac - 0.7) / 0.3); info.waitText = pos.waiting ? 'Finding a driver…' : `${r.car || ''} · ${fmtDur(leg.arr - t)}`; }
+    else { info.matched = true; info.arrive = 1; info.waitText = `${r.plate || ''} is here`; }
+    info.carColor = /white/.test(r.car) ? '#eeeeee' : /black/.test(r.car) ? '#1a1a1a' : /silver|grey/.test(r.car) ? '#9aa1ab' : /blue/.test(r.car) ? '#2f5bd8' : /red/.test(r.car) ? '#c0392b' : '#dddddd';
+  }
+  if (info.scene === 'ride') info.etaText = fmtTime(leg.arr, tz);
+  if (info.scene === 'window') {
+    const km = leg._cum ? leg._cum[leg._cum.length - 1] : 10;
+    info.speed = km / Math.max(0.01, (leg.arr - leg.dep) / 3600e3);
+    info.bus = /BUS|COACH/.test(leg.mode || ''); info.urban = rideAvailability(here[0], here[1]) > 25;
+    info.next = leg.to ? 'Next: ' + leg.to.name : '';
+  }
+  if (info.scene === 'gate') { const m = /gate (\S+)/i.exec(leg.doing || leg.wait || ''); info.gate = m ? m[1] : ''; info.boarding = !pos.waiting && /Boarding/.test(leg.title); }
+  if (info.scene === 'flight') {
+    const taxi = leg.taxi || 0.06, f = pos.waiting ? 0 : pos.frac;
+    info.alt = f < taxi ? 0 : f > 1 - taxi ? 0 : Math.min(1, (f - taxi) / 0.05);
+    info.rolling = f > taxi * 0.6 && f < taxi; info.progress = f;
+    info.overSea = placeInfo(here[0], here[1]).km > 350; info.flightInfo = leg.title;
+  }
+  if (info.scene === 'baggage') { info.belt = 1 + (hash(leg.title || '') % 9); info.from = (j.title || '').split(' ')[1] || ''; }
+  if (info.scene === 'ship') info.docked = pos.waiting || leg.kind === 'process';
+  if (leg.kind === 'bike') info.bike = true;
+  return info;
+}
+function fare(dep, i) {
+  const pts = [[dep.from.lon, dep.from.lat], ...dep.next.slice(0, i + 1).map(s => [s.lon, s.lat])];
+  let km = 0; for (let k = 1; k < pts.length; k++) km += dist(pts[k - 1], pts[k]);
+  return Math.round(svc.legFare({ mode: dep.mode, km }) * 100) / 100;
+}
+function stopIcon(modes) { return modes && modes.length ? modeIcon('transit', modes.find(m => /RAIL|SUBWAY|SUBURBAN|METRO/.test(m)) || modes[0]) : 'transit'; }
+function modesText(modes) { return [...new Set(modes.map(m => svc.TRANSIT_LABEL[m] || m))].slice(0, 3).join(', '); }
 const STATUS = { valid: 'Valid', active: 'In use', used: 'Used', missed: 'Missed', refunded: 'Refunded', void: 'Void' };
 const KB = [['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'], ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'], ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', '-'], ['z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '⌫'], ['clear', ' ', 'go']];
 function bikePrice(r) { return Math.round((3 + (r.sec / 60) * 0.15) * 100) / 100; }
@@ -961,7 +1246,9 @@ export function mount(el) {
     if (what === 'missed') flash('You missed a departure. See Tickets.', 3500);
     if (what === 'journey' || what === 'tickets' || what === 'place') { renderBars(); if (cur && ['home', 'tickets', 'ticket', 'journey', 'go'].includes(cur.id)) draw(); }
   });
-  if (!E.state.started) open('start');
-  else { open('home'); if (E.state.journey) open('journey'); }
-  renderBars();
+}
+/** First screen after launch: straight back into a save (after a screen swap), or the title screen. */
+export function boot(resume) {
+  if (resume && E.slotInfo(resume) !== null) startSlot(resume, false);
+  else enterTitle();
 }

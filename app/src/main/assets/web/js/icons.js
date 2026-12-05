@@ -31,6 +31,7 @@ const P = {
   play: '<path d="M7 5l12 7-12 7z"/>',
   target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/>',
   swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
+  film: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>',
   home: '<path d="M3 11l9-8 9 8M5 10v10h14V10"/>',
 };
 export function icon(name, cls = '') {
