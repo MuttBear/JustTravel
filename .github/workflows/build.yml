@@ -11,7 +11,14 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v5
         with: { gradle-version: '8.9' }
-      - run: gradle :app:assembleRelease --no-daemon
+      - name: Build
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --no-daemon 2>&1 | tee build.log || {
+            # surface the real errors as annotations (visible without signing in)
+            grep -E "error:|What went wrong|^e: |ERROR|> |Error:" build.log | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          }
       - run: cp app/build/outputs/apk/release/app-release.apk JustTravel.apk
       - uses: actions/upload-artifact@v5
         with: { name: JustTravel-apk, path: JustTravel.apk }
